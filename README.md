@@ -9,6 +9,7 @@ generalisation matters more than polishing the four.
 ## Status
 - `agent.py` is the **v2 candidate** (hand-written pixel policy, no learned weights).
 - `releases/v1_frozen/` is the untouched GPT-era release for comparison (sha256 in `SHA256`).
+- Synthetic transfer baseline: mean 0.22 over 8 games (`docs/SYNTH_BASELINE.md`).
 - Next: a general layer for unseen games (control probing, goal-directed exploration,
   scene classifier) and synthetic test games for other genres. See `ROADMAP.md`.
 
@@ -23,6 +24,7 @@ generalisation matters more than polishing the four.
 | `experiments/` | Single-idea variants kept for reference |
 | `docs/` | Spec and log, handoffs, v2 notes, learning journal |
 | `evidence/` | Only the frames the tests need |
+| `synth/` | Eight synthetic games + harness for testing transfer to unseen genres |
 | `tools/offline_shim/` | Stdlib stand-in for FastAPI/uvicorn for machines without them |
 | `scripts/` | Helpers (`short_run.sh`, `bundle_update.sh`) |
 
@@ -32,6 +34,7 @@ next to the repo, then:
 
     scripts/short_run.sh blarglike 0.5      # 30 game-seconds, no video, fast
     python -m unittest discover -s tests    # 14 tests
+    python -m synth.run --agent agent.py --minutes 1 --seeds 1,2,3 --refs   # transfer score, ~3 min
 
 Without video recording, local runs are about 3x faster than the stock runner.
 Chromium needs its executable bit: `chmod -R u+x kit/browsers` after unzipping.
