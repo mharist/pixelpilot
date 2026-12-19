@@ -1,5 +1,9 @@
 # Changelog
 
+## synth harness (2026-12-19)
+- 8 synthetic games, protocol-faithful harness, idle/random/oracle references, `--no-ocr`.
+- Baseline transfer score for v1 and v2: 0.22 (5 of 8 games at 0).
+
 ## v2 candidate (2026-12-19)
 - Flower detour in grid skill (Blarglike): a flower within 5 steps outranks adjacent stairs.
 - Stall recovery: restart after 3 failed directions + margin text + explicit restart key.
