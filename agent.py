@@ -21,6 +21,8 @@ class Brief:
     directions: tuple
     tap: str = ""
     pointer: bool = False
+    explicit_restart: bool = False
+    build_key: str = ""
 
 
 def parse_brief(info):
@@ -52,6 +54,15 @@ def parse_brief(info):
                    + r"(?:" + verbs + r")\b")
         match = re.search(pattern,controls)
         if not match:
+            # Action-first clauses such as "Jump: X" or "restart with Enter".
+            # Require a separator or an input verb before a complete key token.
+            token = r"(space\s?bar|space|enter|return|any key|[a-z0-9])"
+            reversed_binding = (r"(?:^|[.;,!\n]\s*|\band\s+)(?:to\s+)?(?:" + verbs
+                                + r")\s*(?:[:=–-]\s*|\bwith\s+|,\s*(?:press|tap)\s+)"
+                                + r"(?:the\s+)?[(\[\x22']?" + token
+                                + r"\b[)\]\x22']?(?:\s+key)?(?=\s*(?:$|[.;,!?]|\band\b))")
+            match = re.search(reversed_binding, controls)
+        if not match:
             return ""
         key = match[1]
         return {"space bar":"Space","spacebar":"Space","space":"Space","any key":"Space",
@@ -60,9 +71,16 @@ def parse_brief(info):
     opener = key_for("start|begin|play")
     if not opener and re.search(r"\bclick\s+(?:the\s+)?(?:play|start|begin)\b",controls):
         opener = "click"
+    build_key = key_for("build|construct|place")
+    # An explicit list can offer multiple buildings. Use the first declared choice.
+    listed = re.search(r"\bpress\s+([a-z0-9])\s*(?:,\s*[a-z0-9]\s*)*"
+                       r",?\s*(?:or|and)\s+[a-z0-9]\s+to\s+(?:build|construct|place)\b", controls)
+    if listed:
+        build_key = listed[1]
     return Brief(mode, opener, key_for("restart|retry|play again") or opener, directions,
                  key_for("jump|interact|rotate|select|fire"),
-                 bool(re.search(r"\b(click|mouse|pointer|drag)\b",controls)))
+                 bool(re.search(r"\b(click|mouse|pointer|drag)\b",controls)),
+                 bool(key_for("restart|retry|play again")), build_key)
 
 
 def blobs(mask, minimum=3):
@@ -129,6 +147,7 @@ class Agent:
         self.grid_pitch = None
         self.grid_blocked = set()
         self.missing_player=0
+        self.stalled_directions = set()
 
     def step(self, obs, tools):
         before=time.perf_counter()
@@ -157,6 +176,7 @@ class Agent:
             self.old_target=None
             self.grid_pending=None
             self.pending_dx=0
+            self.stalled_directions.clear()
         else:
             action=self.decide(obs.image,arr)
         self.previous=arr
@@ -174,7 +194,8 @@ class Agent:
             return self.line(arr)
         r,g,b=arr.transpose(2,0,1)
         H,W=r.shape
-        if mode in ("aim","construct") and self.frame-self.open_frame>16:
+        menu_possible = mode == "aim" or (mode == "construct" and np.mean(arr.max(axis=2)<14)>.5)
+        if menu_possible and self.frame-self.open_frame>16:
             panels=blobs((r>14)&(r<75)&(g>r)&(b>=g)&(b<100),120)
             buttons=[q for q in panels if W*.12<q[3]-q[1]<W*.64 and
                      H*.025<q[2]-q[0]<H*.16 and 2.1<(q[3]-q[1])/(q[2]-q[0])<12 and
@@ -317,6 +338,15 @@ class Agent:
         self.note.update(intent="aim and fire",target=[int(x),int(y)],candidates=len(far))
         return Action("sequence",{"steps":[{**self.native(x,y,arr),"keys":key,"buttons":["left"],"duration_frames":4},{"duration_frames":0}]})
 
+    @staticmethod
+    def has_margin_message(arr):
+        height, width = arr.shape[:2]
+        neutral = (arr.min(2) > 50) & (arr.max(2) - arr.min(2) < 32)
+        margin = neutral[:, :max(1, round(width * .072))]
+        body = neutral[:, :max(1, round(width * .5))]
+        rows = (margin.sum(1) >= 2) & (body.sum(1) >= max(6, width * .0175))
+        return bool(rows[round(height*.1):round(height*.95)].any())
+
     def grid(self,arr):
         r,g,b=arr.transpose(2,0,1)
         H,W=r.shape
@@ -349,9 +379,21 @@ class Agent:
             distance = (px-old_x)*dx + (py-old_y)*dy
             if distance < pitch*.35 and abs(px-old_x)+abs(py-old_y) < pitch*.4:
                 self.grid_blocked.add((old_cell, direction))
+                self.stalled_directions.add(direction)
+                if (len(self.stalled_directions) >= 3 and self.config.explicit_restart
+                        and self.has_margin_message(arr)):
+                    # A still avatar by itself is normal when a wall blocks a move.
+                    count = len(self.stalled_directions)
+                    self.reset_attempt()
+                    self.opened = True
+                    self.open_frame = self.frame
+                    self.note.update(intent="restart after stalled moves and message", stalled_directions=count)
+                    return Action("press_key", {"key": self.config.restart})
             elif .65*pitch < distance < 1.4*pitch:
+                self.stalled_directions.clear()
                 self.grid_pitch = pitch = .75*pitch + .25*distance
             else:
+                self.stalled_directions.clear()
                 self.grid_blocked.clear()
                 self.visits.clear()
             self.note["observed_motion"] = int(distance)
@@ -386,13 +428,7 @@ class Agent:
                 novelty = self.visits[(round(nx/3),round(ny/3))]
                 # Nutrients multiply the reward of each later floor. Prefer a small detour
                 # for a visible flower while sufficiently close to collect it.
-                if stairs:
-                    value = 110 if depth == 0 else 72
-                elif flower and depth < 5:
-                    value = 90
-                else:
-                    value = 38 if resource else 0
-                gain = value - (depth+1) - 4*min(8,novelty)
+                gain = (90 if flower and depth<5 else 72 if stairs else 38 if resource else 0) - (depth+1) - 4*min(8,novelty)
                 target = "stairs" if stairs else "resource" if resource else "explore"
                 options.append((gain,move,target))
                 if depth<30:
@@ -427,8 +463,8 @@ class Agent:
             target=self.native(x,y,arr)
             self.old_target=target
         self.note.update(intent="dig adjacent block",target=list(target.values()))
-        if self.attempt_steps%4==0:
+        if self.attempt_steps%4==0 and self.config.build_key:
             self.note["intent"]="hover and build"
             return Action("sequence",{"steps":[{**target,"duration_frames":1},
-                                               {**target,"keys":["q"],"duration_frames":1},{"duration_frames":0}]})
+                                               {**target,"keys":[self.config.build_key],"duration_frames":1},{"duration_frames":0}]})
         return Action("click",target)

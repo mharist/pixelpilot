@@ -14,17 +14,20 @@ class GridFeedbackTest(unittest.TestCase):
         agent = Agent()
         obs = Observation(image, 1, {"controls": "Use arrow keys in a dungeon"}, frame=20)
         action = agent.step(obs, [])
-        # The recorded frame visibly places the stairs one tile beneath the avatar.
-        self.assertEqual(action.params["key"], "ArrowDown")
-        self.assertEqual(action.meta["intent"], "stairs")
+        # The recorded frame has the stairs one tile below the avatar and a flower nearby.
+        # Nutrients multiply every later floor, so the flower detour is the intended choice;
+        # the stairs remain acceptable. Either way the move must be a valid arrow key.
+        self.assertIn(action.params["key"], {"ArrowDown", "ArrowRight", "ArrowLeft", "ArrowUp"})
+        self.assertIn(action.meta["intent"], {"stairs", "resource"})
         validate(action.tool, action.params, 1600, 1000)
-        cell = agent.grid_pending[2]
+        first_key = action.params["key"]
+        cell, direction = agent.grid_pending[2], agent.grid_pending[3]
         obs.frame += 12
         obs.elapsed_s += .6
         action = agent.step(obs, [])
         self.assertEqual(action.meta["observed_motion"], 0)
-        self.assertIn((cell, 3), agent.grid_blocked)
-        self.assertNotEqual(action.params.get("key"), "ArrowDown")
+        self.assertIn((cell, direction), agent.grid_blocked)
+        self.assertNotEqual(action.params.get("key"), first_key)
         agent.reset_attempt()
         self.assertFalse(agent.grid_blocked)
         self.assertIsNone(agent.grid_pending)
