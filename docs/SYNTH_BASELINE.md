@@ -53,3 +53,31 @@ What 3a fixed: games that wait for one key press (breakout, pong), restart after
 What it did not: anything needing a goal. Maze and snake are still blind walks; runner jumps on a timer,
 not at obstacles. That needs avatar/goal perception (step 3b).
 Real-game smoke (18 game-s): Off Line 93, Blarglike floor 2 / score 4, no refusals.
+
+## After step 3b: generic perception pilot (2026-12-19)
+
+Same eight games, 3 seeds, 1 game-minute, OCR off. Only the fallback path changed.
+
+| game | v2 | v3a | v3b | oracle | norm (v3b) |
+|---|---|---|---|---|---|
+| breakout | 0 | 3.0 | 21.0 | 11.0 | 1.00 |
+| runner | 19 | 19 | 113.7 | 195 | 0.58 |
+| snake | 0 | 0.3 | 0 | 13.3 | 0.00 |
+| invaders | 103 | 180 | 260 | 100 | 1.00 |
+| whack | 99 | 99 | 99 | 149 | 0.66 |
+| maze | 0 | 0 | 2.7 | 5.3 | 0.50 |
+| dodge | 0 | 1.0 | 12.7 | 17.0 | 0.75 |
+| pong | 0 | 3.0 | 5.0 | 6.0 | 0.83 |
+| **mean norm** | **0.22** | **0.33** | **0.67** | | |
+
+What the pilot does: tracks coloured blobs, finds the avatar as the blob whose motion depends on the key,
+learns each key's step from presses that really moved it (name prior for keys that were always blocked),
+learns good/deadly kinds from contact, picks avoid vs intercept by survival time, plans a BFS path over
+walkable colours when there is terrain, and times single-key jumps from the avatar's own air-time.
+
+Known weak spots: snake (head moves by itself, so "no key = no move" is wrong); pointer games have no pilot;
+cluttered/textured scenes (>160 blobs) fall back to the blind cycle; avoid-vs-intercept needs game overs to learn.
+Caveat: tuned against these eight games, so these numbers flatter it. A held-out set is the next measurement.
+
+Checks: 31/31 tests (9 new pilot tests), QA scripts pass, Off Line and Blarglike smoke unchanged
+(Blarglike floor 2 / score 4 / battery 29, Off Line 89 replies, 0 refused). Mean decision time 4-55 ms here.
