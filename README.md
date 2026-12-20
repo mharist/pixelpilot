@@ -7,11 +7,10 @@ text brief, deciding every 200 ms, offline on CPU. Only 4 games are visible
 generalisation matters more than polishing the four.
 
 ## Status
-- `agent.py` is the **v2 candidate** (hand-written pixel policy, no learned weights).
+- `agent.py` is **v3a** (v2 + generic layer) (hand-written pixel policy, no learned weights).
 - `releases/v1_frozen/` is the untouched GPT-era release for comparison (sha256 in `SHA256`).
-- Synthetic transfer baseline: mean 0.22 over 8 games (`docs/SYNTH_BASELINE.md`).
-- Next: a general layer for unseen games (control probing, goal-directed exploration,
-  scene classifier) and synthetic test games for other genres. See `ROADMAP.md`.
+- Synthetic transfer baseline: 0.22 for v2, 0.33 with the generic layer v3a (`docs/SYNTH_BASELINE.md`).
+- Next (3b): goal-directed exploration for unseen games (avatar detection, control probing, goal seeking) and synthetic test games for other genres. See `ROADMAP.md`.
 
 ## Layout
 | Path | What it is |

@@ -23,6 +23,8 @@ class Brief:
     pointer: bool = False
     explicit_restart: bool = False
     build_key: str = ""
+    restart_key: str = ""      # generic: key that restarts after a game over
+    move_keys: tuple = ()      # generic: movement keys the brief actually names
 
 
 def parse_brief(info):
@@ -71,16 +73,58 @@ def parse_brief(info):
     opener = key_for("start|begin|play")
     if not opener and re.search(r"\bclick\s+(?:the\s+)?(?:play|start|begin)\b",controls):
         opener = "click"
+    raw = str(info.get("controls") or "")
+    # --- generic additions (never change what the four specialist skills read above) ---
+    key_name = lambda k: {"space bar":"Space","spacebar":"Space","space":"Space","any key":"Space",
+                          "enter":"Enter","return":"Enter"}.get(k,k)
+    start_verbs = "start|begin|play|launch|serve|go|continue|release|ready|shoot|fire"
+    generic_open = opener or key_for(start_verbs)
+    if not generic_open and re.search(r"\bpress\s+any\s+key\b",controls):
+        generic_open = "Space"
+    def sentence_key_for(verbs):
+        m = re.search(r"\b(?:(?:press|tap|use)\s+(?:the\s+)?([a-z0-9])|(space\s?bar|space|enter|return))\b(?:\s+key)?\s+to\s+"
+                      r"[^.;!?]*?\b(?:" + verbs + r")\b", controls)
+        return key_name(m[1] or m[2]) if m else ""
+    restart_key = (key_for("restart|retry|play again|try again|start again|new game|start or restart")
+                   or sentence_key_for("restart|retry|play again|try again"))
+    if not restart_key and generic_open and generic_open != "click" and re.search(
+            r"\b(?:and|then)\s+again\b|\bagain\s+after\b|\btry again\b|\bplay again\b|\brestart\b|\bretry\b",controls):
+        restart_key = generic_open
+    arrow_word = bool(re.search(r"\barrow(?:s|\s+keys?)?\b",controls))
+    horiz = re.search(r"\bleft\s*(?:and|or|/|,)\s*right\b|\bright\s*(?:and|or|/|,)\s*left\b",controls)
+    vert = re.search(r"\bup\s*(?:and|or|/|,)\s*down\b|\bdown\s*(?:and|or|/|,)\s*up\b",controls)
+    def arrow_set():
+        full = (not (horiz or vert)) or (horiz and vert)
+        return (("ArrowLeft","ArrowRight","ArrowUp","ArrowDown") if full else
+                ("ArrowLeft","ArrowRight") if horiz else ("ArrowUp","ArrowDown"))
+    letters = ()
+    if re.search(r"\bWASD\b",raw,re.I) and not re.search(r"\bwasd\b[a-z]",controls):
+        letters = ("a","d","w","s")
+    else:
+        found = set()
+        for m in re.finditer(r"(?<![A-Za-z])([WASD])(?:\s*(?:,|/|\+|&|and|or)\s*([WASD]))+(?![A-Za-z])",raw):
+            found |= set(re.findall(r"(?<![A-Za-z])([WASD])(?![A-Za-z])",m.group(0)))
+        letters = tuple(k for k in ("a","d","w","s") if k.upper() in found)
+    # An explicit "arrow keys" wins; named letters come next; a bare "left and right" phrase last.
+    move_keys = arrow_set() if arrow_word else letters or (arrow_set() if (horiz or vert) else ())
     build_key = key_for("build|construct|place")
     # An explicit list can offer multiple buildings. Use the first declared choice.
     listed = re.search(r"\bpress\s+([a-z0-9])\s*(?:,\s*[a-z0-9]\s*)*"
                        r",?\s*(?:or|and)\s+[a-z0-9]\s+to\s+(?:build|construct|place)\b", controls)
     if listed:
         build_key = listed[1]
-    return Brief(mode, opener, key_for("restart|retry|play again") or opener, directions,
-                 key_for("jump|interact|rotate|select|fire"),
+    # Specialist skills keep reading exactly what they always read; only the generic
+    # fallback ("explore") uses the wider opener/restart/movement parsing.
+    generic = mode == "explore"
+    open_key = generic_open if generic else opener
+    tap = key_for("jump|interact|rotate|select|fire")
+    if generic and not tap:
+        tap = key_for("jump|flap|hop|thrust|boost|shoot") or sentence_key_for("jump|flap|hop|thrust|boost|shoot|fire")
+    return Brief(mode, open_key, key_for("restart|retry|play again") or (restart_key if generic else "") or open_key,
+                 directions, tap,
                  bool(re.search(r"\b(click|mouse|pointer|drag)\b",controls)),
-                 bool(key_for("restart|retry|play again")), build_key)
+                 bool(key_for("restart|retry|play again")), build_key,
+                 restart_key if generic else "", move_keys if generic else ())
 
 
 def blobs(mask, minimum=3):
@@ -131,6 +175,10 @@ class Agent:
         self.previous=None
 
     def reset_attempt(self):
+        self.prev_band=None
+        self.static=0
+        self.last_nudge=-99
+        self.last_open=0
         self.opened=False
         self.open_frame=-100
         self.next_scan=0
@@ -224,11 +272,43 @@ class Agent:
         if mode=="aim": return self.aim(arr)
         if mode=="grid": return self.grid(arr)
         if mode=="construct": return self.construct(arr)
-        if self.config.tap and self.attempt_steps%4==1:
-            return Action("press_key",{"key":self.config.tap})
-        if self.config.directions:
-            return motion(self.config.directions[(self.attempt_steps//6)%4])
-        if self.config.pointer and self.attempt_steps%3==1:
+        return self.explore(arr,r,g,b)
+
+    def explore(self,arr,r,g,b):
+        """Generic fallback for games none of the specialist skills fit.
+
+        It only uses what the brief says (keys, pointer) and one signal from the screen:
+        whether anything changed. A frozen screen means a menu or a game over, so it presses the
+        restart or start key. Everything else is blind but covers the declared controls."""
+        cfg=self.config
+        H,W=r.shape
+        n=self.attempt_steps
+        band=arr[int(H*.08):]
+        diff=9.0
+        if self.prev_band is not None and self.prev_band.shape==band.shape:
+            diff=float(np.abs(band-self.prev_band).mean())
+        self.prev_band=band
+        self.static=self.static+1 if diff<.3 else 0
+        key=cfg.restart_key or (cfg.opener if cfg.opener not in ("","click") else "")
+        if self.static>=8 and n-self.last_nudge>=10:
+            self.last_nudge=n
+            self.static=0
+            if key:
+                self.note["intent"]="frozen screen: restart"
+                return Action("press_key",{"key":key})
+            if cfg.pointer:
+                self.note["intent"]="frozen screen: probe button"
+                return self.menu_probe(arr)
+        if cfg.opener not in ("","click") and n-self.last_open>=25:
+            self.last_open=n
+            self.note["intent"]="start key again"
+            return Action("press_key",{"key":cfg.opener})
+        if cfg.tap and n%4==1:
+            return Action("press_key",{"key":cfg.tap})
+        keys=cfg.move_keys or cfg.directions
+        if keys:
+            return motion(keys[(n//6)%len(keys)],3)
+        if cfg.pointer and n%3==1:
             contrast=arr.max(2)-arr.min(2)
             targets=[q for q in blobs(contrast>60,10) if 2<q[3]-q[1]<W*.25 and 2<q[2]-q[0]<H*.25]
             if targets:

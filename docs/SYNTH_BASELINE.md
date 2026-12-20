@@ -31,3 +31,25 @@ OCR on/off changes no score (only latency: up to 0.5 s per OCR frame, no decisio
 
 Caveats: games are my guess at hidden genres; one oracle per game; 3 seeds; 1 game-minute only.
 Reproduce: `python -m synth.run --agent agent.py --minutes 1 --seeds 1,2,3 --refs`
+
+## After step 3a: generic opener, restart-on-frozen-screen, wider control parsing (2026-12-19)
+
+Same games, seeds, minutes and `--no-ocr`. Only the fallback ("explore") path changed; the four specialist
+skills and their brief parsing are byte-for-byte the same behaviour (checked by test and by parse snapshot).
+
+| game | before (v2) | after (v3a) | oracle | norm after |
+|---|---|---|---|---|
+| breakout | 0 | 3.0 | 11.0 | 0.27 |
+| runner | 19 | 19 | 195 | 0.10 |
+| snake | 0 | 0.3 | 13.3 | 0.02 |
+| invaders | 103 | 180 | 100 | 1.00 |
+| whack | 99 | 99 | 149 | 0.66 |
+| maze | 0 | 0 | 5.3 | 0.00 |
+| dodge | 0 | 1.0 | 17.0 | 0.06 |
+| pong | 0 | 3.0 | 6.0 | 0.50 |
+| **mean norm** | **0.22** | **0.33** | | |
+
+What 3a fixed: games that wait for one key press (breakout, pong), restart after game over (invaders).
+What it did not: anything needing a goal. Maze and snake are still blind walks; runner jumps on a timer,
+not at obstacles. That needs avatar/goal perception (step 3b).
+Real-game smoke (18 game-s): Off Line 93, Blarglike floor 2 / score 4, no refusals.
