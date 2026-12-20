@@ -87,6 +87,11 @@ def parse_brief(info):
         return key_name(m[1] or m[2]) if m else ""
     restart_key = (key_for("restart|retry|play again|try again|start again|new game|start or restart")
                    or sentence_key_for("restart|retry|play again|try again"))
+    if not restart_key:
+        m = re.search(r"\bpress\s+(?:the\s+)?(space\s?bar|space|enter|return|[a-z0-9])\b[^.;!?]{0,80}?"
+                      r"\b(?:restart|retry|try again|play again|start again)\b", controls)
+        if m:
+            restart_key = key_name(m[1])
     if not restart_key and generic_open and generic_open != "click" and re.search(
             r"\b(?:and|then)\s+again\b|\bagain\s+after\b|\btry again\b|\bplay again\b|\brestart\b|\bretry\b",controls):
         restart_key = generic_open
@@ -373,6 +378,12 @@ class Pilot:
         self.tried=Counter()
         self.arm="avoid"
         self.arm_stats={"avoid":[],"intercept":[]}
+        self.arm_value={"avoid":[],"intercept":[]}   # per block: (consumed - 4 * game overs) per minute
+        self.consumed=0
+        self.gameovers=0
+        self.block_n=0
+        self.block_start=(0,0,0)
+        self.blocks=0
         self.attempts=0
         self.attempt_start=0
         self.n=0
@@ -384,6 +395,7 @@ class Pilot:
         self.air_start=None
         self.ok=False
         self.locked=False
+        self.in_over=False
         self.lost_since=None
         self.lead_learned=False
         self.missing=0
@@ -403,15 +415,10 @@ class Pilot:
     def game_over(self,frame):
         self.arm_stats[self.arm].append(max(1,frame-self.attempt_start))
         self.attempts+=1
+        self.gameovers+=1
         for n,ck in set(self.recent):
             if self.n-n<=10:
                 self.deadly[ck]+=1
-        a,i=self.arm_stats["avoid"],self.arm_stats["intercept"]
-        mean=lambda v: sum(v[-3:])/len(v[-3:])
-        if not i: self.arm="intercept"
-        elif not a: self.arm="avoid"
-        elif self.attempts%5==0: self.arm="intercept" if self.arm=="avoid" else "avoid"   # keep testing the loser
-        else: self.arm="avoid" if mean(a)>=mean(i) else "intercept"
         self.new_attempt(frame)
 
     # ---- perception
@@ -457,6 +464,20 @@ class Pilot:
                 inside=abs(px-av.cx)<av.w/2+1 and abs(py-av.cy)<av.h/2+1
                 if not inside and not any(np.abs(patch-w).max()<30 for w in self.walk) and len(self.walk)<8:
                     self.walk.append(patch)
+        self.block_n+=1
+        if self.block_n>=(50 if self.blocks<4 else 100):   # judge the policy after ~10 s at first, ~20 s later
+            n0,c0,g0=self.block_start
+            minutes=max(1e-3,(self.n-n0)/300.0)
+            self.arm_value[self.arm].append(((self.consumed-c0)-4*(self.gameovers-g0))/minutes)
+            self.blocks+=1
+            self.block_n=0
+            self.block_start=(self.n,self.consumed,self.gameovers)
+            a,i=self.arm_value["avoid"],self.arm_value["intercept"]
+            if len(a)<2 or len(i)<2:
+                self.arm="intercept" if self.arm=="avoid" else "avoid"
+            else:
+                best="avoid" if sum(a[-3:])/len(a[-3:])>=sum(i[-3:])/len(i[-3:]) else "intercept"
+                self.arm=("intercept" if best=="avoid" else "avoid") if self.blocks%6==0 else best
         for v in vanished:
             if v.id==av.id or not self.touching(av,v,3):
                 continue
@@ -464,6 +485,7 @@ class Pilot:
                        for t in self.tracker.live())
             if not reborn:
                 self.good[v.ck]+=1
+                self.consumed+=1
         for t in self.tracker.live():
             if t.id!=av.id and not t.big and self.touching(av,t,0):
                 self.tried[t.ck]+=1
@@ -510,7 +532,7 @@ class Pilot:
 
     def threat(self,t):
         """How much to stay away from this blob (0 = ignore)."""
-        if t.big or self.terrain(t):
+        if self.scenery(t) or self.terrain(t):
             return 0.0
         if self.deadly[t.ck]>0 and self.good[t.ck]==0:
             return 3.0
@@ -521,6 +543,9 @@ class Pilot:
             return 1.5          # touched it before and it did not vanish: keep away
         return 0.0              # untouched kinds are explored, not feared (curiosity)
 
+    def scenery(self,t):
+        return t.big and t.speed()<1.0
+
     def terrain(self,t):
         """A blob coloured like the background or like ground the avatar has stood on is scenery."""
         if self.bg is not None and np.abs(t.color-self.bg).max()<40:
@@ -529,7 +554,7 @@ class Pilot:
 
     def attraction(self,t):
         if t.big or self.terrain(t):
-            return 0.0
+            return 0.0              # big things are never goals; moving ones are threats, standing ones scenery
         if self.deadly[t.ck]>0 and self.good[t.ck]==0:
             return 0.0
         w=(1+3*self.good[t.ck])/(1+5*self.deadly[t.ck])
@@ -551,7 +576,7 @@ class Pilot:
         if untried and self.n<80:
             return None
         H,W=self.shape
-        others=[t for t in self.tracker.live() if t.id!=av.id and not t.big]
+        others=[t for t in self.tracker.live() if t.id!=av.id and not self.scenery(t)]
         if self.tap_only:
             return self.tap_dodge(av,others)
         move={k:v for k,v in self.ctl.items() if k is not None and np.hypot(*v)>=1.5}
@@ -662,6 +687,8 @@ class Pilot:
             cost=0.0
             if target is not None:
                 cost+=float(np.hypot(target.cx-px,target.cy-py))
+            elif k is None:
+                cost+=step*.6*(self.visits[(round(av.cx/step),round(av.cy/step))]+1)   # standing still gets old fast
             if k is not None:
                 if self.solid(av,av.cx+vx,av.cy+vy,[target] if target is not None else [])>.2:
                     cost+=80.0                      # would walk into a wall, a block or off the screen
@@ -679,7 +706,7 @@ class Pilot:
         scored.sort(key=lambda x:(x[0],x[1] is not None))
         none_cost=[c for c,k in scored if k is None][0]
         cost,k=scored[0]
-        if k is not None and none_cost-cost<1.0:
+        if k is not None and none_cost-cost<1.0 and target is not None:
             k=None
         return [k] if k else []
 
@@ -879,18 +906,28 @@ class Agent:
             diff=float(np.abs(band-self.prev_band).mean())
         self.prev_band=band
         self.static=self.static+1 if diff<.3 else 0
+        if diff>=.3 and getattr(self,"pilot",None) is not None:
+            self.pilot.in_over=False
         key=cfg.restart_key or (cfg.opener if cfg.opener not in ("","click") else "")
         if self.static>=8 and n-self.last_nudge>=10:
             self.last_nudge=n
             self.static=0
-            if getattr(self,"pilot",None) is not None:
-                self.pilot.game_over(self.frame)
+            pilot=getattr(self,"pilot",None)
+            if pilot is not None and not pilot.in_over:
+                pilot.in_over=True
+                pilot.game_over(self.frame)
             if key:
                 self.note["intent"]="frozen screen: restart"
                 return Action("press_key",{"key":key})
             if cfg.pointer:
                 self.note["intent"]="frozen screen: probe button"
                 return self.menu_probe(arr)
+            # nothing in the brief says how to continue: try the usual suspects in turn
+            self.unstick=(getattr(self,"unstick",-1)+1)%4
+            self.note["intent"]="frozen screen: try a key"
+            if self.unstick==3:
+                return Action("click",self.native(W//2,H//2,arr))
+            return Action("press_key",{"key":["Space","Enter","r"][self.unstick]})
         if cfg.opener not in ("","click") and n-self.last_open>=25:
             self.last_open=n
             self.note["intent"]="start key again"

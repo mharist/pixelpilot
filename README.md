@@ -7,10 +7,10 @@ text brief, deciding every 200 ms, offline on CPU. Only 4 games are visible
 generalisation matters more than polishing the four.
 
 ## Status
-- `agent.py` is **v3b** (v2 + generic layer + perception pilot) (hand-written pixel policy, no learned weights).
+- `agent.py` is **v3c** (v2 + generic layer + perception pilot + fixes from held-out games) (hand-written pixel policy, no learned weights).
 - `releases/v1_frozen/` is the untouched GPT-era release for comparison (sha256 in `SHA256`).
-- Synthetic transfer baseline: 0.22 for v2, 0.33 with v3a, 0.67 with the perception pilot v3b (`docs/SYNTH_BASELINE.md`).
-- Next: fix snake, build a held-out set of new synthetic games, then check hardware limits and soak tests and synthetic test games for other genres. See `ROADMAP.md`.
+- Synthetic transfer baseline: 0.22 for v2, 0.33 with v3a, 0.67 with the pilot v3b on development games, but only 0.17 on held-out games (v1: 0.09) (`docs/SYNTH_BASELINE.md`).
+- Next: fresh held-out set C, snake, flappy-style tap control, hardware limits, soak tests and synthetic test games for other genres. See `ROADMAP.md`.
 
 ## Layout
 | Path | What it is |
@@ -23,7 +23,7 @@ generalisation matters more than polishing the four.
 | `experiments/` | Single-idea variants kept for reference |
 | `docs/` | Spec and log, handoffs, v2 notes, learning journal |
 | `evidence/` | Only the frames the tests need |
-| `synth/` | Eight synthetic games + harness for testing transfer to unseen genres |
+| `synth/` | Synthetic games (set A development, set B held out then used) + harness for transfer tests |
 | `tools/offline_shim/` | Stdlib stand-in for FastAPI/uvicorn for machines without them |
 | `scripts/` | Helpers (`short_run.sh`, `bundle_update.sh`) |
 
@@ -32,7 +32,7 @@ The competition kit (`generalist-gaming-agent.zip`) is **not** in this repo. Unz
 next to the repo, then:
 
     scripts/short_run.sh blarglike 0.5      # 30 game-seconds, no video, fast
-    python -m unittest discover -s tests    # 31 tests, ~40 s
+    python -m unittest discover -s tests    # 32 tests, ~45 s
     python -m synth.run --agent agent.py --minutes 1 --seeds 1,2,3 --refs   # transfer score, ~3 min
 
 Without video recording, local runs are about 3x faster than the stock runner.

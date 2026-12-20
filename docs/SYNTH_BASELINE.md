@@ -81,3 +81,33 @@ Caveat: tuned against these eight games, so these numbers flatter it. A held-out
 
 Checks: 31/31 tests (9 new pilot tests), QA scripts pass, Off Line and Blarglike smoke unchanged
 (Blarglike floor 2 / score 4 / battery 29, Off Line 89 replies, 0 refused). Mean decision time 4-55 ms here.
+
+## Held-out set B and what it showed (2026-12-19)
+
+Set B (crossing, catch, flap, arena, balloons) was written after v3b was frozen and committed before any agent
+played it. Each version was scored ONCE (3 seeds, 1 game-minute, no OCR). Idle on catch is 3.7 (standing still catches a little).
+
+| version | set A (dev) | set B (held out) |
+|---|---|---|
+| v1 frozen | 0.22 | 0.09 |
+| v2 | 0.22 | 0.09 |
+| v3a | 0.33 | 0.14 |
+| v3b | 0.67 | 0.17 |
+
+The honest transfer score of v3b was 0.17, not 0.67. Diagnosing B found general faults, fixed in v3c:
+- "Press R after your last life to try again" was not parsed; with no restart key the same game over was reported
+  every 2 s and polluted the "deadly" counts (209 false counts). Now parsed; one game over per episode; if no key is
+  known the agent rotates Space, Enter, R and a centre click on a frozen screen.
+- Policy choice (avoid vs intercept) judged by survival time never abandoned "avoid everything" in games where nothing
+  kills you. Now judged by (things consumed - 4 x game overs) per minute, in 10 s test blocks at first.
+- With no visible target the pilot stood still. It now prefers ground it has not visited.
+- Big moving things (pipes) were thrown away as scenery. Only big things that stand still are scenery.
+
+After the fixes (B is now development data, so these numbers are NOT held out): B 0.17 -> 0.29
+(arena 2 -> 7.7, catch 4 -> 8.7), A 0.67 -> ~0.60-0.65 (1-minute runs charge the policy-testing cost to the score).
+Still zero: crossing (no object to approach, goal is a region), flap (needs gap-height control, not jump timing),
+snake (self-moving head). Balloons (pointer game, no pilot) 24.7 vs oracle 39.7.
+
+Real-engine check: forcing the pilot onto real Off Line (30 game-s): runs cleanly (149 replies, 0 refused) but high score 5
+vs 162 for the specialist, because it does not know the real objective (stay on the thin green line).
+Conclusion: specialists stay; the pilot is a safety net for unknown games. A fresh set C is needed for the next honest score.
