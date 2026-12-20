@@ -1,5 +1,10 @@
 # Changelog
 
+## v3a (2026-12-19) - generic layer, part 1
+- Brief reader: any 'press X to launch/serve/start', 'and again', same-sentence verbs, WASD / 'W and S' / left-right arrows.
+- Explore fallback: restart or start key when the screen freezes for 8 decisions; periodic start-key reminder.
+- Specialist skills untouched. Synthetic transfer 0.22 -> 0.33 (3 seeds, 1 game-min). 22/22 tests.
+
 ## synth harness (2026-12-19)
 - 8 synthetic games, protocol-faithful harness, idle/random/oracle references, `--no-ocr`.
 - Baseline transfer score for v1 and v2: 0.22 (5 of 8 games at 0).
