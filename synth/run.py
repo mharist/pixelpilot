@@ -11,7 +11,8 @@ import sys
 import time
 
 from .engine import RandomAgent, run_agent, run_idle, run_oracle
-from .games_b import GAMES
+from .games_b import GAMES as GAMES_A
+from .games_c import GAMES_B
 
 
 def load_agent(path):
@@ -25,6 +26,7 @@ def load_agent(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent", required=True)
+    ap.add_argument("--set", default="a", choices=["a", "b"], help="a = development games, b = held-out games")
     ap.add_argument("--games", default="all")
     ap.add_argument("--minutes", type=float, default=1.0)
     ap.add_argument("--seeds", default="1")
@@ -38,6 +40,7 @@ def main():
         real = shutil.which
         shutil.which = lambda name, *x, **k: None if "tesseract" in str(name) else real(name, *x, **k)
     Agent = load_agent(a.agent)
+    GAMES = GAMES_A if a.set == "a" else GAMES_B
     names = list(GAMES) if a.games == "all" else a.games.split(",")
     seeds = [int(s) for s in a.seeds.split(",")]
     print(f"{'game':10s} {'idle':>6s} {'random':>7s} {'agent':>7s} {'oracle':>7s} {'norm':>6s} {'refused':>8s} {'s':>5s}")

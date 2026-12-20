@@ -35,6 +35,8 @@ class Game:
     genre = ""
     description = ""
     controls = ""
+    bg = (16, 18, 28)
+    ink = (255, 255, 255)
 
     def __init__(self, seed=0):
         self.rng = random.Random(seed)
@@ -49,15 +51,15 @@ class Game:
         return set(), None, ()
 
     # helpers
-    def text(self, d, xy, s, big=False, fill=(255, 255, 255)):
-        d.text(xy, s, font=BIG if big else FONT, fill=fill)
+    def text(self, d, xy, s, big=False, fill=None):
+        d.text(xy, s, font=BIG if big else FONT, fill=fill or self.ink)
 
     def hud(self, d, extra=""):
         self.text(d, (30, 20), f"Score: {self.score}{extra}")
 
 
 def render(game) -> bytes:
-    img = Image.new("RGB", (W, H), (16, 18, 28))
+    img = Image.new("RGB", (W, H), getattr(game, "bg", (16, 18, 28)))
     game.draw(ImageDraw.Draw(img))
     out = io.BytesIO()
     img.save(out, format="JPEG", quality=85)
