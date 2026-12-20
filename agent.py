@@ -168,6 +168,566 @@ def text_targets(image, names):
     return result
 
 
+# ---------------------------------------------------------------------------
+# Generic perception for unseen games (step 3b).
+# Nothing here knows any game. It tracks coloured blobs between frames and works out, from
+# what moves when a key is pressed, which blob is the player and what each key does.
+# ---------------------------------------------------------------------------
+def find_objects(arr, top=.08, min_area=6, big_frac=.03):
+    """Foreground blobs against the most common colour. Touching objects of different colours are
+    separated, so a player standing on the ground or against a wall is still its own blob.
+    Returns (blobs, foreground mask), or None for cluttered scenes."""
+    H,W,_=arr.shape
+    y0=int(H*top)
+    sub=arr[y0:]
+    code=(sub>>5)&7
+    key=code[...,0]*64+code[...,1]*8+code[...,2]
+    vals,counts=np.unique(key,return_counts=True)
+    bg=sub[key==vals[counts.argmax()]].mean(axis=0)
+    fgmask=np.abs(sub-bg).max(axis=2)>48
+    labels,n=ndimage.label(fgmask)
+    if n>160:
+        return None
+    out=[]
+
+    def emit(mask,sl):
+        ys,xs=np.nonzero(mask)
+        if len(ys)<min_area:
+            return
+        h=ys.max()-ys.min()+1
+        w=xs.max()-xs.min()+1
+        out.append({"cx":sl[1].start+xs.mean(),"cy":sl[0].start+ys.mean()+y0,"w":int(w),"h":int(h),
+                    "area":int(len(ys)),"color":sub[sl][mask].mean(axis=0),"big":len(ys)>big_frac*H*W})
+
+    for i,sl in enumerate(ndimage.find_objects(labels),1):
+        m=labels[sl]==i
+        area=int(m.sum())
+        if area<min_area:
+            continue
+        cc=key[sl][m]
+        cv,cn=np.unique(cc,return_counts=True)
+        if len(cv)==1:
+            emit(m,sl)
+            continue
+        pix=sub[sl][m]
+        # merge colour codes whose real colours are close (JPEG noise straddles code boundaries)
+        clusters=[]
+        for o in np.argsort(-cn):
+            mean=pix[cc==cv[o]].mean(axis=0)
+            for c in clusters:
+                if np.abs(c["mean"]-mean).max()<60:
+                    c["codes"].append(cv[o]); c["n"]+=int(cn[o])
+                    break
+            else:
+                clusters.append({"mean":mean,"codes":[cv[o]],"n":int(cn[o])})
+        if len(clusters)==1:
+            emit(m,sl)
+            continue
+        for c in clusters:
+            if c["n"]<min_area:
+                continue
+            cmask=m&np.isin(key[sl],c["codes"])
+            if ndimage.binary_erosion(cmask).sum()<3:
+                continue                    # a one-pixel edge ring, not an object
+            part,pn=ndimage.label(cmask)
+            for j in range(1,pn+1):
+                emit(part==j,sl)
+    full=np.zeros((H,W),dtype=bool)
+    full[y0:]=fgmask
+    return out,full,bg
+
+
+def ckey(color):
+    return tuple(int(c)//48 for c in color)
+
+
+class Track:
+    _next=0
+    def __init__(self,o):
+        Track._next+=1
+        self.id=Track._next
+        self.update_from(o)
+        self.vx=self.vy=0.0
+        self.dx=self.dy=0.0
+        self.missed=0
+        self.age=0
+        self.resp={}            # key -> [sum dx, sum dy, n, sum of squares] while that key was the only move key held
+        self.path=deque(maxlen=12)
+        self.samples={}         # key -> recent (dx, dy)
+
+    def update_from(self,o):
+        self.cx,self.cy,self.w,self.h,self.area=o["cx"],o["cy"],o["w"],o["h"],o["area"]
+        self.color=o["color"]
+        self.big=o["big"]
+        self.ck=ckey(self.color)
+
+    def speed(self):
+        return float(np.hypot(self.vx,self.vy))
+
+
+class Tracker:
+    """Persistent identities for blobs. Greedy nearest match on predicted position, colour and size."""
+    def __init__(self):
+        self.tracks={}
+
+    def update(self,objs,key):
+        cands=[]
+        for t in self.tracks.values():
+            px,py=t.cx+t.vx,t.cy+t.vy
+            for j,o in enumerate(objs):
+                d=float(np.hypot(o["cx"]-px,o["cy"]-py))
+                dc=float(np.abs(o["color"]-t.color).max())
+                ratio=o["area"]/max(1,t.area)
+                if d<36+1.2*t.speed() and dc<60 and .4<ratio<2.5:
+                    cands.append((d+dc*.05,t.id,j))
+        cands.sort()
+        used_t,used_o,vanished=set(),set(),[]
+        for _,tid,j in cands:
+            if tid in used_t or j in used_o:
+                continue
+            used_t.add(tid); used_o.add(j)
+            t=self.tracks[tid]
+            o=objs[j]
+            t.dx,t.dy=o["cx"]-t.cx,o["cy"]-t.cy
+            t.vx,t.vy=t.dx,t.dy
+            t.update_from(o)
+            t.missed=0
+            t.age+=1
+            t.path.append((t.cx,t.cy))
+            r=t.resp.setdefault(key,[0.0,0.0,0,0.0])
+            r[0]+=t.dx; r[1]+=t.dy; r[2]+=1; r[3]+=t.dx*t.dx+t.dy*t.dy
+            t.samples.setdefault(key,deque(maxlen=16)).append((t.dx,t.dy))
+        for tid in list(self.tracks):
+            if tid not in used_t:
+                t=self.tracks[tid]
+                t.missed+=1
+                if t.missed==1:
+                    vanished.append(t)
+                if t.missed>=3:
+                    del self.tracks[tid]
+        for j,o in enumerate(objs):
+            if j not in used_o:
+                t=Track(o)
+                t.path.append((t.cx,t.cy))
+                self.tracks[t.id]=t
+        return vanished
+
+    def live(self):
+        return [t for t in self.tracks.values() if t.missed==0]
+
+
+def response_vectors(track,keys):
+    """Mean displacement per key, minus the mean over keys, so constant drift cancels out.
+    Also returns a consistency-weighted strength: a real avatar repeats the same move for the same key."""
+    vec,spread={},[]
+    for k in keys:
+        r=track.resp.get(k)
+        if r is None or r[2]<2:
+            continue
+        mx,my=r[0]/r[2],r[1]/r[2]
+        vec[k]=(mx,my)
+        spread.append(max(0.0,r[3]/r[2]-mx*mx-my*my)**.5)
+    if len(vec)<2:
+        return {},0.0
+    mx=np.mean([v[0] for v in vec.values()]); my=np.mean([v[1] for v in vec.values()])
+    rel={k:(v[0]-mx,v[1]-my) for k,v in vec.items()}
+    raw=max(float(np.hypot(*v)) for v in rel.values())
+    penalty=.25 if None in vec else 1.0        # a jumper's motion varies by nature; compare it with 'no key'
+    return rel,raw/(1.0+penalty*float(np.mean(spread)))
+
+
+def pick_avatar(tracker,keys):
+    """The player is the blob whose motion differs most between keys (rocks and bullets don't care)."""
+    scored=[]
+    for t in tracker.live():
+        if t.big or t.age<3:
+            continue
+        rel,s=response_vectors(t,keys)
+        if rel:
+            scored.append((s,t.id,rel))
+    scored.sort(reverse=True)
+    if not scored or scored[0][0]<1.2:
+        return None,{}
+    if len(scored)>1 and scored[0][0]<1.4*scored[1][0]:
+        return None,{}
+    return scored[0][1],scored[0][2]
+
+
+class Pilot:
+    """Generic controller built on the tracker. Learns online, per game, from three signals only:
+    which blob responds to keys, which blobs vanish when touched, and how long each policy survives."""
+
+    def __init__(self,keys,tap):
+        self.keys=[k for k in keys] or ([tap] if tap else [])
+        self.tap=tap
+        self.tap_only=bool(tap) and self.keys==[tap]
+        self.rkeys=self.keys if len(self.keys)>=2 else self.keys+[None]
+        self.visits=Counter()
+        self.fg=None
+        self.tracker=Tracker()
+        self.avatar_id=None
+        self.snap=None
+        self.ctl={}
+        self.good=Counter()
+        self.deadly=Counter()
+        self.tried=Counter()
+        self.arm="avoid"
+        self.arm_stats={"avoid":[],"intercept":[]}
+        self.attempts=0
+        self.attempt_start=0
+        self.n=0
+        self.last_key=None
+        self.recent=deque(maxlen=12)
+        self.shape=(250,400)
+        self.lead=3.0
+        self.base_y=None
+        self.air_start=None
+        self.ok=False
+        self.locked=False
+        self.lost_since=None
+        self.lead_learned=False
+        self.missing=0
+        self.walk=[]            # colours the avatar has been seen to stand on
+        self.bg=None
+        self.arr=None
+
+    # ---- lifecycle
+    def new_attempt(self,frame):
+        self.tracker=Tracker()
+        self.avatar_id=None
+        self.last_key=None
+        self.recent.clear()
+        self.attempt_start=frame
+        self.air_start=None
+
+    def game_over(self,frame):
+        self.arm_stats[self.arm].append(max(1,frame-self.attempt_start))
+        self.attempts+=1
+        for n,ck in set(self.recent):
+            if self.n-n<=10:
+                self.deadly[ck]+=1
+        a,i=self.arm_stats["avoid"],self.arm_stats["intercept"]
+        mean=lambda v: sum(v[-3:])/len(v[-3:])
+        if not i: self.arm="intercept"
+        elif not a: self.arm="avoid"
+        elif self.attempts%5==0: self.arm="intercept" if self.arm=="avoid" else "avoid"   # keep testing the loser
+        else: self.arm="avoid" if mean(a)>=mean(i) else "intercept"
+        self.new_attempt(frame)
+
+    # ---- perception
+    def observe(self,arr,key):
+        self.shape=arr.shape[:2]
+        found=find_objects(arr)
+        self.ok=found is not None
+        if not self.ok:
+            return
+        objs,self.fg,self.bg=found
+        self.arr=arr
+        self.n+=1
+        vanished=self.tracker.update(objs,key)
+        av=self.avatar()
+        if av is None:
+            return
+        rel,strength=response_vectors(av,self.rkeys)
+        if rel and strength>=1.2 and not self.locked_ctl():
+            self.ctl=rel
+        moved={}
+        mags=sorted(float(np.hypot(*d)) for q in av.samples.values() for d in q)
+        real=max(1.5,.4*mags[-2]) if len(mags)>=2 else 1.5     # a real step is a good fraction of the biggest one
+        for k in self.keys:
+            if k is None or self.tap_only:
+                continue
+            ms=[d for d in av.samples.get(k,()) if np.hypot(*d)>=real]
+            if len(ms)>=2:
+                moved[k]=(float(np.median([d[0] for d in ms])),float(np.median([d[1] for d in ms])))
+        if moved:
+            step=float(np.median([np.hypot(*v) for v in moved.values()]))
+            heading={"a":(-1,0),"d":(1,0),"w":(0,-1),"s":(0,1),"ArrowLeft":(-1,0),"ArrowRight":(1,0),
+                     "ArrowUp":(0,-1),"ArrowDown":(0,1)}
+            full={k:(heading[k][0]*step,heading[k][1]*step) for k in self.keys if k in heading}
+            full.update(moved)          # what was actually seen beats the naming prior
+            self.ctl=full
+        if self.base_y is None or av.cy>self.base_y:
+            self.base_y=av.cy
+        if np.hypot(av.dx,av.dy)>=3 and not self.tap_only:
+            px,py=int(round(av.cx-av.dx)),int(round(av.cy-av.dy))
+            Hh,Ww=arr.shape[:2]
+            if 1<=px<Ww-1 and 1<=py<Hh-1 and not any(self.touching(av,t,0) is False and False for t in []):
+                patch=arr[py-1:py+2,px-1:px+2].reshape(-1,3).mean(axis=0)
+                inside=abs(px-av.cx)<av.w/2+1 and abs(py-av.cy)<av.h/2+1
+                if not inside and not any(np.abs(patch-w).max()<30 for w in self.walk) and len(self.walk)<8:
+                    self.walk.append(patch)
+        for v in vanished:
+            if v.id==av.id or not self.touching(av,v,3):
+                continue
+            reborn=any(t.ck==v.ck and t.id!=v.id and t.age<2 and abs(t.cx-v.cx)<25 and abs(t.cy-v.cy)<25
+                       for t in self.tracker.live())
+            if not reborn:
+                self.good[v.ck]+=1
+        for t in self.tracker.live():
+            if t.id!=av.id and not t.big and self.touching(av,t,0):
+                self.tried[t.ck]+=1
+                self.recent.append((self.n,t.ck))
+
+    def locked_ctl(self):
+        """Once every declared key has a strong, known effect, stop re-estimating."""
+        return len(self.ctl)>=len(self.rkeys) and all(np.hypot(*v)>=1.5 for k,v in self.ctl.items() if k is not None) and self.n>60
+
+    def touching(self,a,b,pad):
+        return abs(a.cx-b.cx)<=(a.w+b.w)/2+pad and abs(a.cy-b.cy)<=(a.h+b.h)/2+pad
+
+    def avatar(self):
+        t=self.tracker.tracks.get(self.avatar_id)
+        if t is not None and t.missed==0:
+            self.snap=(t.color,t.area,t.cx,t.cy)
+            self.missing=0
+            return t
+        self.missing+=1
+        if self.snap is not None:
+            color,area,x,y=self.snap
+            best=None
+            for c in self.tracker.live():
+                if c.big or np.abs(c.color-color).max()>60 or not .5<c.area/max(1,area)<2:
+                    continue
+                d=float(np.hypot(c.cx-x,c.cy-y))
+                # nearby: take it at once; after a few decisions of absence (a level change or a
+                # respawn elsewhere) accept the same-looking blob from anywhere
+                if (d<120 or self.missing>=3) and (best is None or d<best[0]):
+                    best=(d,c)
+            if best:
+                self.avatar_id=best[1].id
+                return best[1]
+        if self.locked and self.snap is not None:
+            return None             # keep waiting for it to reappear instead of guessing
+        if self.n%3==0:
+            aid,rel=pick_avatar(self.tracker,self.rkeys)
+            if aid:
+                self.avatar_id=aid
+                self.ctl=rel
+                self.locked=True
+                return self.tracker.tracks[aid]
+        return None
+
+    def threat(self,t):
+        """How much to stay away from this blob (0 = ignore)."""
+        if t.big or self.terrain(t):
+            return 0.0
+        if self.deadly[t.ck]>0 and self.good[t.ck]==0:
+            return 3.0
+        if self.good[t.ck]>0:
+            return 0.0
+        moving=t.speed()>=1.5
+        if self.arm=="avoid" and moving and self.tried[t.ck]>0:
+            return 1.5          # touched it before and it did not vanish: keep away
+        return 0.0              # untouched kinds are explored, not feared (curiosity)
+
+    def terrain(self,t):
+        """A blob coloured like the background or like ground the avatar has stood on is scenery."""
+        if self.bg is not None and np.abs(t.color-self.bg).max()<40:
+            return True
+        return any(np.abs(t.color-w).max()<35 for w in self.walk)
+
+    def attraction(self,t):
+        if t.big or self.terrain(t):
+            return 0.0
+        if self.deadly[t.ck]>0 and self.good[t.ck]==0:
+            return 0.0
+        w=(1+3*self.good[t.ck])/(1+5*self.deadly[t.ck])
+        if t.speed()>=1.5 and self.good[t.ck]==0:
+            if self.tried[t.ck]==0:
+                return w*.6     # curiosity: touch each new kind of moving thing once
+            return w*.5 if self.arm=="intercept" else 0.0
+        return w
+
+    # ---- control
+    def act(self):
+        """Keys to hold this decision (a list, maybe empty), or None to fall back to blind exploring."""
+        if not self.ok:
+            return None
+        av=self.avatar()
+        if av is None:
+            return None
+        untried=[k for k in self.keys if av.resp.get(k,[0,0,0])[2]<2]
+        if untried and self.n<80:
+            return None
+        H,W=self.shape
+        others=[t for t in self.tracker.live() if t.id!=av.id and not t.big]
+        if self.tap_only:
+            return self.tap_dodge(av,others)
+        move={k:v for k,v in self.ctl.items() if k is not None and np.hypot(*v)>=1.5}
+        if not move:
+            return None
+        axes=[ax for ax in (0,1) if any(abs(v[ax])>=1.5 for v in move.values())]
+        if len(axes)==1:
+            return self.one_axis(av,others,move,axes[0],W,H)
+        return self.free(av,others,move,W,H)
+
+    def tap_dodge(self,av,others):
+        """One key (jump/flap). Press it when something closing in horizontally is about half an
+        air-time away, and learn the air-time from the avatar's own jumps."""
+        on_ground=av.cy>=(self.base_y or av.cy)-1.5
+        if self.air_start is not None and on_ground and self.n-self.air_start>=2:
+            air=self.n-self.air_start
+            self.lead=air/2.0 if not self.lead_learned else .5*self.lead+.25*air
+            self.lead_learned=True
+            self.air_start=None
+        if not on_ground:
+            return []
+        for t in sorted(others,key=lambda t:abs(t.cx-av.cx)):
+            dx=t.cx-av.cx
+            closing=-t.vx if dx>0 else t.vx
+            if closing<1.5:
+                continue
+            ttc=abs(dx)/closing                  # centre to centre: aim the jump's apex at the obstacle
+            if 0<=ttc<=self.lead+.5:
+                self.air_start=self.n
+                return [self.tap]
+        return []
+
+    def solid(self,av,px,py,ignore):
+        """Fraction of the avatar-sized box at (px,py) that is not somewhere the avatar can stand,
+        ignoring the avatar itself and `ignore` blobs. Walkable = colours it has been seen on;
+        until it has moved, anything that is foreground counts as solid."""
+        if self.fg is None:
+            return 0.0
+        H,W=self.fg.shape
+        x0,x1=int(round(px-av.w/2)),int(round(px+av.w/2))
+        y0,y1=int(round(py-av.h/2)),int(round(py+av.h/2))
+        if x0<0 or y0<int(H*.08) or x1>W or y1>H:
+            return 1.0
+        if self.walk and self.arr is not None:
+            patch=self.arr[y0:y1,x0:x1]
+            ok=np.zeros(patch.shape[:2],dtype=bool)
+            for w in self.walk:
+                ok|=np.abs(patch-w).max(axis=2)<40
+            box=~ok
+        else:
+            box=self.fg[y0:y1,x0:x1].copy()
+        for t in [av]+list(ignore):
+            bx0,bx1=int(round(t.cx-t.w/2))-x0-1,int(round(t.cx+t.w/2))-x0+1
+            by0,by1=int(round(t.cy-t.h/2))-y0-1,int(round(t.cy+t.h/2))-y0+1
+            box[max(0,by0):max(0,by1),max(0,bx0):max(0,bx1)]=False
+        return float(box.mean()) if box.size else 1.0
+
+    def plan(self,av,target,move,W,H):
+        """Shortest key sequence to the target through free pixels (breadth-first search on the
+        positions the keys can reach). Returns the first key, or None if no path is known."""
+        if self.fg is None:
+            return None
+        start=(av.cx,av.cy)
+        seen={(round(start[0]),round(start[1])):None}
+        queue=deque([(start,None)])
+        goal=max(3.0,.8*max(float(np.hypot(*v)) for v in move.values()))
+        expansions=0
+        deadline=time.perf_counter()+.06          # never spend more than 60 ms planning
+        while queue and expansions<5000 and time.perf_counter()<deadline:
+            (x,y),first=queue.popleft()
+            expansions+=1
+            if abs(x-target.cx)<=goal and abs(y-target.cy)<=goal:
+                return first
+            for k,(vx,vy) in move.items():
+                nx,ny=x+vx,y+vy
+                key=(round(nx),round(ny))
+                if key in seen or not (2<=nx<W-3 and H*.1<=ny<H-3):
+                    continue
+                seen[key]=True
+                if self.solid(av,nx,ny,[target])>.2:
+                    continue
+                queue.append(((nx,ny),first if first is not None else k))
+        return None
+
+    def candidates(self,move):
+        return [(None,(0.0,0.0))]+[(k,v) for k,v in move.items()]
+
+    def free(self,av,others,move,W,H):
+        target=None
+        best=0.0
+        for t in others:
+            w=self.attraction(t)
+            if w<=0:
+                continue
+            d=float(np.hypot(t.cx-av.cx,t.cy-av.cy))
+            s=w/(d+10)
+            if s>best:
+                best,target=s,t
+        if target is not None and any(t.big for t in self.tracker.tracks.values() if t.missed==0):
+            first=self.plan(av,target,move,W,H)
+            if first is not None:
+                return [first]
+        scored=[]
+        step=max(float(np.hypot(*v)) for v in move.values())
+        self.visits[(round(av.cx/step),round(av.cy/step))]+=1
+        for k,(vx,vy) in self.candidates(move):
+            px=float(np.clip(av.cx+vx,2,W-3)); py=float(np.clip(av.cy+vy,H*.1,H-3))
+            cost=0.0
+            if target is not None:
+                cost+=float(np.hypot(target.cx-px,target.cy-py))
+            if k is not None:
+                if self.solid(av,av.cx+vx,av.cy+vy,[target] if target is not None else [])>.2:
+                    cost+=80.0                      # would walk into a wall, a block or off the screen
+                cost+=step*.6*self.visits[(round((av.cx+vx)/step),round((av.cy+vy)/step))]
+            for t in others:
+                th=self.threat(t)
+                if th<=0:
+                    continue
+                qx,qy=t.cx+t.vx*1.5,t.cy+t.vy*1.5
+                rr=(av.w+t.w)/2+(av.h+t.h)/4+10
+                d=float(np.hypot(px-qx,py-qy))
+                if d<rr:
+                    cost+=th*(rr-d)*4
+            scored.append((cost,k))
+        scored.sort(key=lambda x:(x[0],x[1] is not None))
+        none_cost=[c for c,k in scored if k is None][0]
+        cost,k=scored[0]
+        if k is not None and none_cost-cost<1.0:
+            k=None
+        return [k] if k else []
+
+    def one_axis(self,av,others,move,ax,W,H):
+        cross=1-ax
+        pos=lambda t:(t.cx,t.cy)
+        avc=pos(av)
+        goal=None
+        approaching=[]
+        for t in others:
+            v=(t.vx,t.vy)
+            gap=avc[cross]-pos(t)[cross]
+            if abs(v[cross])>=1.5 and gap*v[cross]>0:
+                ttc=abs(gap)/abs(v[cross])
+                approaching.append((ttc,t))
+        approaching.sort(key=lambda x:x[0])
+        if self.arm=="intercept" and approaching:
+            ttc,t=approaching[0]
+            goal=pos(t)[ax]+(t.vx,t.vy)[ax]*ttc
+        elif self.arm=="avoid" and approaching:
+            ttc,t=approaching[0]
+            if ttc<=6:
+                predicted=pos(t)[ax]+(t.vx,t.vy)[ax]*ttc
+                half=(av.w if ax==0 else av.h)/2+(t.w if ax==0 else t.h)/2+4
+                if abs(predicted-avc[ax])<half:
+                    # step away from the predicted impact point, the cheaper way
+                    goal=predicted+(half+4)*(1 if avc[ax]>=predicted else -1)
+        if goal is None:
+            best=None
+            for t in others:
+                w=self.attraction(t)
+                if w<=0 or t.speed()>=1.5 and self.arm=="avoid":
+                    continue
+                d=abs(pos(t)[cross]-avc[cross])
+                if best is None or d<best[0]:
+                    best=(d,t)
+            if best:
+                goal=pos(best[1])[ax]
+        if goal is None:
+            return []
+        err=goal-avc[ax]
+        keys=[(k,v[ax]) for k,v in move.items() if abs(v[ax])>=1.5]
+        if abs(err)<max(abs(s) for _,s in keys)*.6:
+            return []
+        k=max(keys,key=lambda kv:kv[1]*err)[0]
+        return [k]
+
+
 class Agent:
     def __init__(self):
         self.last=float("inf")
@@ -175,6 +735,9 @@ class Agent:
         self.previous=None
 
     def reset_attempt(self):
+        if getattr(self,"pilot",None) is not None:
+            self.pilot.new_attempt(getattr(self,"frame",0))
+            self.pkey=None
         self.prev_band=None
         self.static=0
         self.last_nudge=-99
@@ -202,6 +765,9 @@ class Agent:
         if (self.config is None or obs.elapsed_s<self.last or
             (obs.elapsed_s==self.last and not obs.last_action)):
             self.config=parse_brief(obs.info)
+            keys=self.config.move_keys or self.config.directions
+            self.pilot=Pilot(keys,self.config.tap) if self.config.mode=="explore" and (keys or self.config.tap) else None
+            self.pkey=None
             self.reset_attempt()
         report=obs.last_action or {}
         if any(d.get("code") in ("reload","relaunch") for d in report.get("dropped",[])):
@@ -275,6 +841,30 @@ class Agent:
         return self.explore(arr,r,g,b)
 
     def explore(self,arr,r,g,b):
+        pilot=getattr(self,"pilot",None)
+        if pilot is not None:
+            pilot.observe(arr,self.pkey)
+        action=self.explore_blind(arr,r,g,b)
+        self.pkey=self.key_of(action)
+        return action
+
+    def key_of(self,action):
+        """The single move key (or the tap key alone) an action pressed, for response learning."""
+        if action.tool=="press_key":
+            keys=[action.params.get("key")]
+        elif action.tool=="sequence":
+            keys=action.params["steps"][0].get("keys",[])
+        else:
+            return None
+        pilot=getattr(self,"pilot",None)
+        if pilot is None:
+            return None
+        moves=[k for k in keys if k in pilot.keys]
+        if len(moves)==1:
+            return moves[0]
+        return None
+
+    def explore_blind(self,arr,r,g,b):
         """Generic fallback for games none of the specialist skills fit.
 
         It only uses what the brief says (keys, pointer) and one signal from the screen:
@@ -293,6 +883,8 @@ class Agent:
         if self.static>=8 and n-self.last_nudge>=10:
             self.last_nudge=n
             self.static=0
+            if getattr(self,"pilot",None) is not None:
+                self.pilot.game_over(self.frame)
             if key:
                 self.note["intent"]="frozen screen: restart"
                 return Action("press_key",{"key":key})
@@ -303,6 +895,17 @@ class Agent:
             self.last_open=n
             self.note["intent"]="start key again"
             return Action("press_key",{"key":cfg.opener})
+        pilot=getattr(self,"pilot",None)
+        if pilot is not None:
+            held=pilot.act()
+            if held is not None:
+                self.note["intent"]="pilot "+pilot.arm
+                held=list(held)
+                if cfg.tap and not pilot.tap_only and n%2==0 and cfg.tap not in held:
+                    held.append(cfg.tap)
+                if not held:
+                    return Action("skip")
+                return Action("sequence",{"steps":[{"keys":held,"duration_frames":3},{"duration_frames":0}]})
         if cfg.tap and n%4==1:
             return Action("press_key",{"key":cfg.tap})
         keys=cfg.move_keys or cfg.directions

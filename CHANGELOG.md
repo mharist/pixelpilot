@@ -1,5 +1,10 @@
 # Changelog
 
+## v3b (2026-12-19) - generic perception pilot
+- Blob tracker, avatar identification, learned controls, contact learning (good/deadly), avoid-vs-intercept
+  bandit, BFS path planning over walkable colours, single-key jump timing. Fallback path only.
+- Synthetic transfer 0.33 -> 0.67 (3 seeds, 1 game-min). 31/31 tests. Specialists unchanged on real games.
+
 ## v3a (2026-12-19) - generic layer, part 1
 - Brief reader: any 'press X to launch/serve/start', 'and again', same-sentence verbs, WASD / 'W and S' / left-right arrows.
 - Explore fallback: restart or start key when the screen freezes for 8 decisions; periodic start-key reminder.
