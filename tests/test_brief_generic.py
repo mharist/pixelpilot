@@ -44,6 +44,9 @@ class GenericBriefs(unittest.TestCase):
         self.check("Press Enter to start or restart. The left and right arrow keys slide your ship; hold Space to fire.",
                    "Enter", "Enter", "Space", ("ArrowLeft", "ArrowRight"))
 
+    def test_press_key_after_clause_then_try_again(self):
+        self.check("Run around with WASD. Press R after your last life to try again.", "", "r", "", ("a", "d", "w", "s"))
+
     def test_an_article_a_is_not_a_key(self):
         b = parse("", "Click a block to select it. Use a mouse.")
         self.assertEqual(b.move_keys, ())

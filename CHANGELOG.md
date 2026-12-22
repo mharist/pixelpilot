@@ -1,5 +1,15 @@
 # Changelog
 
+## v3d (2026-12-19) - fixes from held-out set C
+- Long-jump track matching, clean key attribution, hold-fire, object-based click targets with decoy learning,
+  screen-exit is not consumption. Set C held-out: v3c 0.14 (v3a 0.17, v1 0.07); after fixes C 0.25 (dev), B 0.34, A 0.60.
+- scripts/kaggle_probe.py, docs/KAGGLE_CHECKLIST.md, scripts/rebuild_notebook.py. 32/32 tests.
+
+## v3c (2026-12-19) - fixes from held-out set B
+- Parse 'Press R after ... try again'; one game over per episode; rotate Space/Enter/R/click when no restart key is known.
+- Policy choice by consumed-minus-game-overs per minute; explore unvisited ground when no target; big moving things are obstacles.
+- Held-out transfer of v3b was 0.17 (v1 0.09). After fixes B 0.29 (now dev data), A ~0.60-0.65. 32/32 tests.
+
 ## v3b (2026-12-19) - generic perception pilot
 - Blob tracker, avatar identification, learned controls, contact learning (good/deadly), avoid-vs-intercept
   bandit, BFS path planning over walkable colours, single-key jump timing. Fallback path only.
