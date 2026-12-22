@@ -24,6 +24,7 @@ class Brief:
     explicit_restart: bool = False
     build_key: str = ""
     restart_key: str = ""      # generic: key that restarts after a game over
+    hold_fire: bool = False    # generic: the tap key fires, so keep it down
     move_keys: tuple = ()      # generic: movement keys the brief actually names
 
 
@@ -125,11 +126,13 @@ def parse_brief(info):
     tap = key_for("jump|interact|rotate|select|fire")
     if generic and not tap:
         tap = key_for("jump|flap|hop|thrust|boost|shoot") or sentence_key_for("jump|flap|hop|thrust|boost|shoot|fire")
+    hold_fire = bool(generic and tap and tap in (key_for("fire|shoot|attack|blast"),
+                                                  sentence_key_for("fire|shoot|attack|blast")))
     return Brief(mode, open_key, key_for("restart|retry|play again") or (restart_key if generic else "") or open_key,
                  directions, tap,
                  bool(re.search(r"\b(click|mouse|pointer|drag)\b",controls)),
                  bool(key_for("restart|retry|play again")), build_key,
-                 restart_key if generic else "", move_keys if generic else ())
+                 restart_key if generic else "", hold_fire, move_keys if generic else ())
 
 
 def blobs(mask, minimum=3):
@@ -295,6 +298,35 @@ class Tracker:
             o=objs[j]
             t.dx,t.dy=o["cx"]-t.cx,o["cy"]-t.cy
             t.vx,t.vy=t.dx,t.dy
+            t.update_from(o)
+            t.missed=0
+            t.age+=1
+            t.path.append((t.cx,t.cy))
+            r=t.resp.setdefault(key,[0.0,0.0,0,0.0])
+            r[0]+=t.dx; r[1]+=t.dy; r[2]+=1; r[3]+=t.dx*t.dx+t.dy*t.dy
+            t.samples.setdefault(key,deque(maxlen=16)).append((t.dx,t.dy))
+        # second pass: a blob that jumped further than the normal radius (stepwise movement)
+        far=[]
+        for tid,t in self.tracks.items():
+            if tid in used_t:
+                continue
+            for j,o in enumerate(objs):
+                if j in used_o:
+                    continue
+                dc=float(np.abs(o["color"]-t.color).max())
+                ratio=o["area"]/max(1,t.area)
+                d=float(np.hypot(o["cx"]-t.cx,o["cy"]-t.cy))
+                if d<140 and dc<35 and .7<ratio<1.4:
+                    far.append((d+dc,tid,j))
+        far.sort()
+        for _,tid,j in far:
+            if tid in used_t or j in used_o:
+                continue
+            used_t.add(tid); used_o.add(j)
+            t=self.tracks[tid]
+            o=objs[j]
+            t.dx,t.dy=o["cx"]-t.cx,o["cy"]-t.cy
+            t.vx=t.vy=0.0                      # a jump says nothing about speed
             t.update_from(o)
             t.missed=0
             t.age+=1
@@ -483,7 +515,10 @@ class Pilot:
                 continue
             reborn=any(t.ck==v.ck and t.id!=v.id and t.age<2 and abs(t.cx-v.cx)<25 and abs(t.cy-v.cy)<25
                        for t in self.tracker.live())
-            if not reborn:
+            Hh,Ww=self.shape
+            ahead_x,ahead_y=v.cx+v.vx*1.5,v.cy+v.vy*1.5
+            exited=(ahead_x-v.w/2<=1 or ahead_x+v.w/2>=Ww-1 or ahead_y-v.h/2<=Hh*.08 or ahead_y+v.h/2>=Hh-1)
+            if not reborn and not exited:         # left through the edge of the screen: not eaten
                 self.good[v.ck]+=1
                 self.consumed+=1
         for t in self.tracker.live():
@@ -766,6 +801,9 @@ class Agent:
             self.pilot.new_attempt(getattr(self,"frame",0))
             self.pkey=None
         self.prev_band=None
+        self.click_n=getattr(self,"click_n",Counter())
+        self.click_dead=getattr(self,"click_dead",Counter())
+        self.click_log=deque(maxlen=8)
         self.static=0
         self.last_nudge=-99
         self.last_open=0
@@ -875,6 +913,30 @@ class Agent:
         self.pkey=self.key_of(action)
         return action
 
+    def click_target(self,arr):
+        """Pointer games: click the things the detector sees, newest and least-clicked first, and
+        learn which kinds of thing are followed by a game over (decoys) so they get left alone."""
+        found=find_objects(arr)
+        if found is None:
+            return None
+        objs,_,bg=found
+        cands=[]
+        for o in objs:
+            if o["big"] or np.abs(o["color"]-bg).max()<40 or o["area"]<20:
+                continue
+            ck_=ckey(o["color"])
+            clicks=self.click_n[ck_]
+            if clicks>=3 and self.click_dead[ck_]>=2 and self.click_dead[ck_]/clicks>=.3:
+                continue                                   # kind that keeps ending the game
+            cands.append((self.visits[(round(o["cx"]/30),round(o["cy"]/30))]+0.2*clicks,o,ck_))
+        if not cands:
+            return None
+        _,o,ck_=min(cands,key=lambda c:c[0])
+        self.visits[(round(o["cx"]/30),round(o["cy"]/30))]+=1
+        self.click_n[ck_]+=1
+        self.click_log.append((self.attempt_steps,ck_))
+        return Action("click",self.native(o["cx"],o["cy"],arr))
+
     def key_of(self,action):
         """The single move key (or the tap key alone) an action pressed, for response learning."""
         if action.tool=="press_key":
@@ -887,7 +949,7 @@ class Agent:
         if pilot is None:
             return None
         moves=[k for k in keys if k in pilot.keys]
-        if len(moves)==1:
+        if len(moves)==1 and (pilot.tap_only or not pilot.tap or pilot.tap not in keys):
             return moves[0]
         return None
 
@@ -913,6 +975,10 @@ class Agent:
             self.last_nudge=n
             self.static=0
             pilot=getattr(self,"pilot",None)
+            for t0,ck_ in set(self.click_log):
+                if n-t0<=6:
+                    self.click_dead[ck_]+=1
+            self.click_log.clear()
             if pilot is not None and not pilot.in_over:
                 pilot.in_over=True
                 pilot.game_over(self.frame)
@@ -938,17 +1004,22 @@ class Agent:
             if held is not None:
                 self.note["intent"]="pilot "+pilot.arm
                 held=list(held)
-                if cfg.tap and not pilot.tap_only and n%2==0 and cfg.tap not in held:
+                if cfg.tap and not pilot.tap_only and (cfg.hold_fire or n%2==0) and cfg.tap not in held:
                     held.append(cfg.tap)
                 if not held:
                     return Action("skip")
                 return Action("sequence",{"steps":[{"keys":held,"duration_frames":3},{"duration_frames":0}]})
-        if cfg.tap and n%4==1:
+        if cfg.tap and n%4==1 and not (cfg.hold_fire and (cfg.move_keys or cfg.directions)):
             return Action("press_key",{"key":cfg.tap})
         keys=cfg.move_keys or cfg.directions
         if keys:
+            if cfg.hold_fire and cfg.tap:
+                return Action("sequence",{"steps":[{"keys":[keys[(n//6)%len(keys)],cfg.tap],"duration_frames":3},{"duration_frames":0}]})
             return motion(keys[(n//6)%len(keys)],3)
         if cfg.pointer and n%3==1:
+            click=self.click_target(arr)
+            if click is not None:
+                return click
             contrast=arr.max(2)-arr.min(2)
             targets=[q for q in blobs(contrast>60,10) if 2<q[3]-q[1]<W*.25 and 2<q[2]-q[0]<H*.25]
             if targets:

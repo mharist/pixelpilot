@@ -111,3 +111,32 @@ snake (self-moving head). Balloons (pointer game, no pilot) 24.7 vs oracle 39.7.
 Real-engine check: forcing the pilot onto real Off Line (30 game-s): runs cleanly (149 replies, 0 refused) but high score 5
 vs 162 for the specialist, because it does not know the real objective (stay on the thin green line).
 Conclusion: specialists stay; the pilot is a safety net for unknown games. A fresh set C is needed for the next honest score.
+
+## Held-out set C and the v3d fixes (2026-12-19)
+
+Set C (lanes, hop, munch, galaxy, moles) was written after v3c was frozen and committed before any agent played it.
+Each version scored once (3 seeds, 1 game-minute, no OCR):
+
+| version | set A (dev) | set B (held out once) | set C (held out once) |
+|---|---|---|---|
+| v1 frozen | 0.22 | 0.09 | 0.07 |
+| v3a generic layer | 0.33 | 0.14 | 0.17 |
+| v3b perception pilot | 0.67 | 0.17 | 0.12 |
+| v3c pilot + B fixes | ~0.60 | (0.29, now dev) | 0.14 |
+
+Honest reading: across the 10 held-out games the generic layer of v3a (read the brief, restart on a frozen screen)
+transfers about as well as the whole perception pilot. The pilot's large gain on set A was mostly fitting set A.
+Differences of a few hundredths are noise at 3 seeds and 1 minute. What generalises is the cheap part.
+
+General faults found by diagnosing C, fixed in v3d (C and B are now development data, NOT held out):
+- A blob that jumps further than the match radius (a lane change, a grid hop) started a fresh track each time, so the
+  avatar was never found. Second-pass matching over longer distance for same-looking blobs.
+- Jump pressed together with an arrow key credited the jump's motion to the arrow. Such presses are no longer attributed.
+- Fire was tapped every other decision; a brief saying "hold Space to fire" now keeps it down (galaxy 37 -> 57).
+- Pointer games assumed a dark neutral background and found no targets on green (moles 0 -> 17, all earlier versions 0).
+  Click targets now come from the object detector; kinds of object clicked just before game overs are left alone.
+- Objects leaving through the screen edge were counted as "eaten", which switched off avoidance (rival cars).
+
+After v3d (development data): A 0.60, B 0.34, C 0.25. Still near zero: hop (gravity platformer), crossing (goal is a region),
+flap (needs gap-height control), snake (self-moving head), munch (continuous motion in corridors; random does better).
+Next honest score needs a fresh set D; I would rather spend effort on Kaggle measurements (docs/KAGGLE_CHECKLIST.md).
