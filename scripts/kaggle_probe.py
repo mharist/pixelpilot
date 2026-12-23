@@ -17,10 +17,27 @@ import time
 from pathlib import Path
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--kit", default=".", help="folder that contains the gga package")
+ap.add_argument("--kit", default="", help="folder that contains the gga package (found automatically if omitted)")
 ap.add_argument("--decisions", type=int, default=150)
 args = ap.parse_args()
-sys.path[:0] = [str(Path(args.kit).resolve()), str(Path(__file__).resolve().parents[1])]
+repo = Path(__file__).resolve().parents[1]
+
+
+def find_kit():
+    """The folder that contains gga/protocol.py: the competition files, wherever Kaggle put them."""
+    if args.kit:
+        return Path(args.kit).resolve()
+    for base in (Path("/kaggle/input"), Path.cwd(), repo.parent):
+        for hit in sorted(base.glob("**/gga/protocol.py"))[:1] if base.exists() else []:
+            return hit.parents[1]
+    sys.exit("Could not find the competition files (a folder containing gga/protocol.py).\n"
+             "In Kaggle, click 'Add Input' on the right and add the competition, then run this again.")
+
+
+kit = find_kit()
+print("repo        ", repo)
+print("kit (gga)   ", kit)
+sys.path[:0] = [str(kit), str(repo)]
 
 
 def run(cmd):
