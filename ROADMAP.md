@@ -10,3 +10,10 @@
 4. Check offline hardware limits, then test whether a small local model can help as a slow planner.
 5. Soak tests (10 min per game) on Kaggle hardware; hosted run.
 6. Freeze, tag, submit.
+
+## Competition plan (2026-12-23)
+The private leaderboard excludes the four sample games, so only generalisation to hidden games matters.
+1. Baselines on the real leaderboard: Drex starter (run ok: 1.04 s/decision), our reflex agent, Gemma starter. One submission per day.
+2. Decide from real scores: dominant policy -> improve it; complementary -> a careful selector (docs/HYBRID_EXPERIMENT.md).
+3. Use what the starters ignore: obs.frames (4 frames per decision), obs.held, faster Drex replies (starter sleeps to 1.25 s).
+4. Keep the repo private; deadline 2027-03-01.

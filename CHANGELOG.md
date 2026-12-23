@@ -1,5 +1,9 @@
 # Changelog
 
+## experiment (2026-12-23) - hybrid reflex + Drex Max (not in the submission)
+- reward.py (Tesseract score reader), hybrid.py (policy selector), synth/sim_drex.py, synth/run_hybrid.py, tests/test_hybrid.py.
+- Finding: a naive per-game bandit protects against a bad model but does not reliably exploit a good one. See docs/HYBRID_EXPERIMENT.md.
+
 ## v3d (2026-12-19) - fixes from held-out set C
 - Long-jump track matching, clean key attribution, hold-fire, object-based click targets with decoy learning,
   screen-exit is not consumption. Set C held-out: v3c 0.14 (v3a 0.17, v1 0.07); after fixes C 0.25 (dev), B 0.34, A 0.60.
