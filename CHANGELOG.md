@@ -1,5 +1,10 @@
 # Changelog
 
+## drex-pruned (2026-12-23)
+- drex/agent_cell.py + scripts/build_drex_pruned.py: host Drex Max starter with options pruned per game from the brief
+  (38 instead of 255 in keyboard games on the sample briefs; mouse games keep the 15x13 grid) and no reply padding.
+- Checked with a stand-in model on real Off Line (99 decisions, 0 refused). Speed and score NOT yet measured on the GPU.
+
 ## experiment (2026-12-23) - hybrid reflex + Drex Max (not in the submission)
 - reward.py (Tesseract score reader), hybrid.py (policy selector), synth/sim_drex.py, synth/run_hybrid.py, tests/test_hybrid.py.
 - Finding: a naive per-game bandit protects against a bad model but does not reliably exploit a good one. See docs/HYBRID_EXPERIMENT.md.
