@@ -18,11 +18,45 @@ if chromium.wait():
 MANAGER.wait_until(SERVE_AT_S)
 print(f'model={MANAGER.state} at {time.time() - NOTEBOOK_START_TIME:.0f}s', flush=True)
 
+# keep what the coach says (the thinking calls and their salvage calls), to see why play goes wrong
+COACH_NOTES, CURRENT = [], ['?', 0.0]
+
+
+def _remember(body, ch):
+    try:
+        thinking = body.get('chat_template_kwargs', {}).get('enable_thinking')
+        salvage = 'YOUR ANALYSIS SO FAR' in json.dumps(body['messages'][-1])
+        if thinking or salvage:
+            msg = ch.get('message') or {}
+            COACH_NOTES.append(f"--- {CURRENT[0]} t={CURRENT[1]:.0f}s {'salvage' if salvage else 'think'} "
+                               f"finish={ch.get('finish_reason')}\n{(msg.get('content') or '')[:1500]}")
+    except Exception:
+        pass
+
+
+_post, _post_full = FlashNextBackend._post, FlashNextBackend._post_full
+
+
+def _post_logged(self, body, timeout):
+    ch = _post(self, body, timeout)
+    _remember(body, ch)
+    return ch
+
+
+def _post_full_logged(self, body, timeout):
+    ch, usage = _post_full(self, body, timeout)
+    _remember(body, ch)
+    return ch, usage
+
+
+FlashNextBackend._post, FlashNextBackend._post_full = _post_logged, _post_full_logged
+
 agent = StartStepAgent()
 report, rows = {}, []
 for name in GAMES:
     shots, thought, used, refused, errors, last = [], [], Counter(), 0, [], None
     coach_before = dict(COACH_STATS)
+    actions = []
     try:
         game = Game(name)
         game.initialize({'minutes': MINUTES})
@@ -33,6 +67,7 @@ for name in GAMES:
             obs = game.get_observation()
             obs.info = {k: v for k, v in obs.info.items() if k not in ('game_id', 'title', 'genre')}
             last = obs.image
+            CURRENT[0], CURRENT[1] = name, obs.elapsed_s
             if obs.elapsed_s >= next_shot and len(shots) < SHOTS - 1:
                 shots.append((obs.elapsed_s, obs.image))
                 next_shot += MINUTES * 60 / (SHOTS - 1)
@@ -43,6 +78,8 @@ for name in GAMES:
                 errors.append(repr(e)[:200])
                 action = Action('skip', {})
             used[action.tool] += 1
+            if action.tool != 'skip' and len(actions) < 150:
+                actions.append([round(obs.elapsed_s, 1), action.tool, json.dumps(action.params)[:200]])
             result = game.handle_tool(action.tool, action.params)
             if not result['ok'] and not game.is_terminal():
                 refused += 1
@@ -60,6 +97,8 @@ for name in GAMES:
     }
     print(name, json.dumps(report[name]), flush=True)
     rows.append((name, shots))
+    (OUT / f'actions_{name}.json').write_text(json.dumps(actions))
+    (OUT / 'coach_notes.txt').write_text('\n\n'.join(COACH_NOTES))
     # rewrite the sheet after every game, so a later failure loses nothing
     cell_w, cell_h = 420, 262
     sheet = Image.new('RGB', (cell_w * SHOTS, (cell_h + 18) * len(rows)), 'white')
